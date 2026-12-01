@@ -20,24 +20,17 @@ on:
   pull_request:
 
 jobs:
-  load:
-    # The cheapest possible regression net: does the system still compile?  Most of what
-    # breaks a Lisp repository is caught here, in under a minute, with no fixtures at all.
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y sbcl
-      - name: load :reel
-        run: |
-          sbcl --noinform --non-interactive \
-               --eval '(require :asdf)' \
-               --eval '(asdf:load-asd (merge-pathnames "reel.asd" (truename ".")))' \
-               --eval '(handler-bind ((warning (function muffle-warning))) (asdf:load-system :reel))' \
-               --eval '(format t "~&LOAD OK~%")'
+  # Loading reel on a clean SBCL, the cheapest regression net, is gates.yml's job now:
+  # bin/test loads the system from source and runs the round trip.
 
   vp8-vector:
     # One official vector, decoded and checksummed picture by picture.
     runs-on: ubuntu-latest
+    # A hang is a failure, not a 6-hour run.
+    timeout-minutes: 15
+    # The Lisp the decode step runs on.
+    env:
+      LISP: sbcl
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y sbcl
@@ -56,7 +49,7 @@ jobs:
           ffmpeg -hide_banner -loglevel error -i /tmp/v.ivf -fps_mode passthrough \
                  -f rawvideo -pix_fmt yuv420p /tmp/ref.yuv
       - name: decode
-        run: VEC=/tmp/v.ivf OUT=/tmp/frames sbcl --noinform --non-interactive --load t/ci-vp8.lisp
+        run: VEC=/tmp/v.ivf OUT=/tmp/frames $LISP --noinform --non-interactive --load t/ci-vp8.lisp
       - name: compare every picture against ffmpeg's
         run: |
           python3 - <<'EOF'

@@ -16,7 +16,7 @@
 ;;;; picture size from frame to frame, so "frame N is at N * w * h * 3/2" is not a fact about
 ;;;; video in general -- see the note at the head of t/conformance.lisp.
 ;;;;
-;;;;   VEC=/tmp/v.ivf OUT=/tmp/frames sbcl --non-interactive --load t/ci-vp8.lisp
+;;;;   VEC=/tmp/v.ivf OUT=/tmp/frames $LISP --non-interactive --load t/ci-vp8.lisp
 
 (require :asdf)
 (let* ((here (directory-namestring (or *load-truename* *default-pathname-defaults*)))

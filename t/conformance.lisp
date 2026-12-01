@@ -11,7 +11,7 @@
 ;;;; decode is not a stack of equal-sized pictures.  Walk it picture by picture, using each
 ;;;; picture's own length, which is what the code below does.
 ;;;;
-;;;;   t/fetch-conformance.sh && sbcl --dynamic-space-size 8192 \
+;;;;   t/fetch-conformance.sh && $LISP --dynamic-space-size 8192 \
 ;;;;     --non-interactive --load t/conformance.lisp
 (require :asdf)
 (push (truename "../cassette/") asdf:*central-registry*)

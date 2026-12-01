@@ -78,8 +78,13 @@ you keep it.
 ## Tests
 
 ```sh
-sbcl --dynamic-space-size 2048 --non-interactive --load t/roundtrip.lisp
+bin/test
+# reel: every test passed
 ```
+
+`bin/test` runs `(asdf:test-system "reel")`, the round trip in `t/roundtrip.lisp`, and exits 0
+only if every check passed. It is a Lisp file that runs on `$LISP` (default `sbcl`):
+`LISP=modus bin/test`.
 
 That one needs nothing but reel, and it is deliberately **not** a conformance test: two
 halves of one codebase agreeing proves only that they agree. Conformance is asserted
@@ -87,6 +92,16 @@ downstream where ffmpeg is already a fixture — `cassette/inspect/test-decode.l
 decoder against libvpx over eight clips, `cassette/inspect/test-encode-mux.lisp` for
 ffmpeg decoding what this encoder produced, and `cassette/inspect/test-h264.lisp` for the
 H.264 decoder against ffmpeg.
+
+The official conformance suites for VP8, VP9, H.264 and HEVC are run by hand, since they
+download their vectors and need cassette and reed checked out beside this repo:
+
+```sh
+t/fetch-conformance.sh && $LISP --dynamic-space-size 8192 --non-interactive --load t/conformance.lisp
+```
+
+CI runs `bin/test` on every push, and one official VP8 vector against ffmpeg's decode of
+it (`t/ci-vp8.lisp`).
 
 ## Known
 

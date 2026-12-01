@@ -169,4 +169,14 @@ Verified bit-exact against ffmpeg/libvpx in both directions."
       ((:file "tables")      ; GENERATED: the fixed codes and VP3's defaults
        (:file "bits")        ; the bit reader and two kinds of Huffman table
        (:file "headers")     ; the three packets that configure a decoder
-       (:file "decode")))))));  superblocks, modes, vectors, coefficients, and the picture
+       (:file "decode"))))))   ; superblocks, modes, vectors, coefficients, and the picture
+  :in-order-to ((test-op (test-op "reel/test"))))
+
+;;; The codec against itself, with nothing else in the image.  The conformance suites
+;;; (t/conformance.lisp, t/ci-vp8.lisp) fetch their vectors, so they are run by hand and
+;;; by CI's vp8-vector job.
+(asdf:defsystem :reel/test
+  :depends-on (:reel)
+  :components ((:module "t" :components ((:file "roundtrip"))))
+  ;; RUN signals an error on a failure: test-op ignores what PERFORM returns.
+  :perform (test-op (o c) (uiop:symbol-call :reel-test :run)))

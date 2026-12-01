@@ -1,0 +1,35 @@
+name: gates
+on: [push, pull_request]
+
+# ONE PLATFORM ON PURPOSE — portable Common Lisp, no FFI.  The NEON kernels are #+modus
+# and no-ops here.  The fetched-vector check against ffmpeg is ci.yml's vp8-vector job.
+jobs:
+  gates:
+    runs-on: ubuntu-latest
+    # A hang is a failure, not a 6-hour run.
+    timeout-minutes: 15
+    # The Lisp every step and every bin/ command runs on.
+    env:
+      LISP: sbcl
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: reel
+          submodules: recursive
+
+      # NO SIBLING CHECKOUTS: reel depends on nothing, on purpose (see reel.asd).  If its
+      # .asd gains a dependency on another org repo, list the TRANSITIVE set here as
+      # cl-nostr's gates.yml does; the failure otherwise is "Component X not found".
+
+      - name: Install SBCL
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq sbcl
+
+      # NO QUICKLISP STEP: reel depends on no third-party library, so there is nothing
+      # to install.  If an .asd gains one, add the step back as cl-nostr's gates.yml has
+      # it (installed with retries) and list the library there.
+
+      # Loads reel from source on a clean SBCL (what ci.yml's old `load' job checked)
+      # and runs the round trip.
+      - name: Tests
+        working-directory: reel
+        run: bin/test

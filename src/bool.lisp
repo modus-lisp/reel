@@ -58,7 +58,10 @@
     (when (plusp bit)
       (setf low (logand (+ low split) #xffffffff)
             range (- (bw-range bw) split)))
-    (let ((shift (- 8 (integer-length range)))       ; vp8_norm[range]
+    ;; vp8_norm[range], 8 - (INTEGER-LENGTH range): by comparison, for this is every bit of a
+    ;; frame, and a Lisp whose INTEGER-LENGTH is a function spends an eighth of its time there
+    (let ((shift (cond ((>= range 128) 0) ((>= range 64) 1) ((>= range 32) 2) ((>= range 16) 3)
+                       ((>= range 8) 4) ((>= range 4) 5) ((>= range 2) 6) (t 7)))
           (fshift 0))
       (declare (type (integer 0 8) shift fshift))
       (setf fshift shift

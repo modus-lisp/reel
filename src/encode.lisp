@@ -76,35 +76,61 @@ previous token was DCT_0, and its encoder mirrors that with skip_eob_node = (pt 
            (type (integer 0 3) type) (type (simple-array (signed-byte 16) (16)) coeffs)
            (type (integer 0 1) first-coef) (type (integer 0 2) ctx)
            (optimize (speed 3) (safety 0)))
-  (macrolet ((band (i) `(the (integer 0 7) (aref +coef-bands+ ,i))))
-    (let ((last -1))
-      (declare (type fixnum last))
-      (loop for i of-type fixnum from first-coef below 16
-            when (/= 0 (aref coeffs i)) do (setf last i))
-      (if (< last 0)
-          (progn (write-token bw probs type (band first-coef) ctx +tok-eob+) nil)
-          (let ((c ctx) (skip nil))
-            (declare (type (integer 0 2) c))
-            (loop for i of-type fixnum from first-coef to last
-                  for v of-type (signed-byte 32) = (aref coeffs i)
-                  do (write-coef bw probs type (band i) c v skip)
-                     (setf c (cond ((zerop v) 0) ((= 1 (abs v)) 1) (t 2))
-                           skip (zerop c)))
-            (when (< last 15)                   ; EOB unless the block ran to the end
-              (write-token bw probs type (band (1+ last)) c +tok-eob+))
-            t)))))
+  (let ((last (1- first-coef)) (base (* type 264)) (c ctx) (skip nil)
+        ;; read once: a Lisp with threads may look a global's value up at every reference, and in
+        ;; the loop that costs as much as the coding
+        (bands +coef-bands+) (paths +token-paths+))
+    (declare (type fixnum last base) (type (integer 0 2) c) (type simple-vector paths)
+             (type (simple-array (unsigned-byte 8) (16)) bands))
+    (loop for i of-type fixnum from first-coef below 16
+          when (/= 0 (aref coeffs i)) do (setf last i))
+    ;; WRITE-COEF for each coefficient and WRITE-TOKEN for the EOB, in one loop: this is nearly
+    ;; every bit of a frame
+    (with-bw-state (bw put)
+      (loop for i of-type fixnum from first-coef to (min 15 (1+ last))
+            do (let* ((v (if (> i last) 0 (aref coeffs i)))
+                      (mag (abs v))
+                      (token (if (> i last) +tok-eob+ (%token-of mag)))
+                      (path (the (simple-array (unsigned-byte 8) (*)) (svref paths token)))
+                      (at (+ base (* 33 (the (integer 0 7) (aref bands i))) (* 11 c))))
+                 (declare (type (signed-byte 32) v) (type (integer 0 65535) mag)
+                          (type (integer 0 11) token) (type fixnum at))
+                 (loop for k of-type fixnum from 0 below (length path)
+                       do (let* ((s (aref path k)) (node (ash s -1)))
+                            (declare (type (unsigned-byte 8) s) (type (integer 0 127) node))
+                            (unless (and skip (= 0 node))
+                              (put (aref probs (+ at node)) (logand s 1)))))
+                 (when (and (> mag 4) (>= token +tok-cat1+))
+                   (let* ((cat (- token +tok-cat1+))
+                          (ps (the (simple-array (unsigned-byte 8) (*)) (svref +cat-probs+ cat)))
+                          (extra (- mag (the (integer 0 67) (aref +cat-base+ cat))))
+                          (n (length ps)))
+                     (declare (type (integer 0 65535) extra) (type (integer 0 16) n))
+                     (loop for k of-type (integer 0 16) from 0 below n
+                           do (put (aref ps k) (logand (ash extra (- (- n 1 k))) 1)))))
+                 (unless (zerop mag) (put 128 (if (minusp v) 1 0)))
+                 (setf c (cond ((= mag 0) 0) ((= mag 1) 1) (t 2))
+                       skip (= mag 0)))))
+    (>= last first-coef)))
 
 (defun zigzag-quantize (coeffs out dcq acq &key (first 0))
   "Quantize COEFFS (raster 4x4 order) into OUT in ZIGZAG order.  Positions below FIRST are zeroed."
   (declare (type (simple-array (signed-byte 16) (16)) coeffs out)
            (type (integer 1 4096) dcq acq) (type (integer 0 16) first)
            (optimize (speed 3) (safety 0)))
-  (dotimes (i 16 out)
-    (let* ((src (aref +zigzag+ i))
+  (let ((zigzag +zigzag+))               ; read once, as in WRITE-BLOCK
+   (declare (type (simple-array (unsigned-byte 8) (16)) zigzag))
+   (dotimes (i 16 out)
+    (let* ((c (aref coeffs (the (integer 0 15) (aref zigzag i))))
            (q (if (zerop i) dcq acq))
-           (v (if (< i first) 0 (quant1 (aref coeffs src) q))))
-      ;; DCT_MAX_VALUE: the token alphabet only reaches +-2047 (cat6 = 67 + 11 extra bits)
-      (setf (aref out i) (max -2047 (min 2047 v))))))
+           (least (- q (ash q -1))))
+      (declare (type (signed-byte 16) c) (type (integer 1 4096) q least))
+      ;; most coefficients round to nothing, and those need no division
+      (setf (aref out i)
+            (if (or (< i first) (< (- least) c least))
+                0
+                ;; DCT_MAX_VALUE: the token alphabet only reaches +-2047 (cat6 = 67 + 11 extra bits)
+                (max -2047 (min 2047 (quant1 c q)))))))))
 
 ;;; ---- prediction + reconstruction -------------------------------------------
 (defun dc-pred (plane stride x y size)
@@ -118,6 +144,17 @@ and column to the left; 128 when neither exists."
     (when (plusp x) (dotimes (i size) (incf sum (aref plane (+ (* (+ y i) stride) (1- x)))) (incf n)))
     (if (zerop n) 128 (floor (+ sum (floor n 2)) n))))
 
+
+(defun dezigzag (q out dcq acq)
+  "The levels Q (zigzag order) times their quantizers into OUT, in raster order."
+  (declare (type (simple-array (signed-byte 16) (16)) q out) (type (integer 1 4096) dcq acq)
+           (optimize (speed 3) (safety 0)))
+  (let ((zigzag +zigzag+))
+    (declare (type (simple-array (unsigned-byte 8) (16)) zigzag))
+    (setf (aref out 0) (* (aref q 0) dcq))
+    (loop for i of-type (integer 1 16) from 1 below 16
+          do (setf (aref out (the (integer 0 15) (aref zigzag i))) (* (aref q i) acq))))
+  out)
 
 (defun code-chroma-mb (tw probs src src-w src-h recon rw mbx mby above left uvdcq uvacq
                        blk co q dq rec)
@@ -149,7 +186,7 @@ five of them each time was ten short-lived arrays per macroblock — 40000 a fra
                (ctx (+ (aref above ai) (aref left li)))
                (nz (write-block tw probs +blk-uv+ q 0 ctx)))
           (setf (aref above ai) (if nz 1 0) (aref left li) (if nz 1 0)))
-        (dotimes (i 16) (setf (aref dq (aref +zigzag+ i)) (* (aref q i) (if (zerop i) uvdcq uvacq))))
+        (dezigzag q dq uvdcq uvacq)
         (idct4x4 dq rec)
         (dotimes (i 16)
           (let ((px (+ bx (mod i 4))) (py (+ by (floor i 4))))
@@ -180,7 +217,7 @@ Returns (values frame-bytes luma-reconstruction)."
          (uvdcq (min 132 (dc-quant qi))) (uvacq (ac-quant qi))
          (ctxs (make-contexts mb-cols))
          (blk (mkblk)) (co (mkblk)) (dq (mkblk)) (rec (mkblk))
-         (y2in (mkblk)) (y2co (mkblk)) (y2q (mkblk)) (y2dq (mkblk)) (y2r (mkblk))
+         (y2in (mkblk)) (y2co (mkblk)) (y2q (mkblk)) (y2r (mkblk))
          ;; scratch reused for every macroblock, as the inter encoder already does: the loop below
          ;; used to allocate DCS, the sixteen AC blocks, Y2R and CODE-CHROMA-MB's five — thirty
          ;; short arrays per macroblock, ~120k allocations and 27 MB of garbage per keyframe
@@ -190,7 +227,7 @@ Returns (values frame-bytes luma-reconstruction)."
     (declare (type (simple-array (unsigned-byte 8) (*)) recon urec vrec)
              (type fixnum mb-cols mb-rows pw ph cw chh sw sh)
              (type (integer 1 4096) dcq acq y2dcq y2acq uvdcq uvacq)
-             (type (simple-array (signed-byte 16) (16)) blk co dq rec y2in y2co y2q y2dq y2r dcs)
+             (type (simple-array (signed-byte 16) (16)) blk co dq rec y2in y2co y2q y2r dcs)
              (type simple-vector acs))
     ;; ---- frame header ----
     (bwrite-literal bw 0 1) (bwrite-literal bw 0 1) (bwrite-literal bw 0 1)
@@ -246,17 +283,12 @@ Returns (values frame-bytes luma-reconstruction)."
                             (ec-above-v ctxs) (ec-left-v ctxs) uvdcq uvacq
                             cblk cco cq cdq crec)
             ;; ---- reconstruct this MB exactly as the decoder will (feeds later predictions) ----
-            (dotimes (i 16)
-              (setf (aref y2dq i) (* (aref y2q i) (if (zerop i) y2dcq y2acq))))
             (progn
-              ;; scatter by zigzag index rather than searching for each raster index (was O(16) per
-                 ;; coefficient, i.e. 256 searches per macroblock)
-                 (dotimes (j 16) (setf (aref y2in (aref +zigzag+ j)) (aref y2dq j)))
+              (dezigzag y2q y2in y2dcq y2acq)
               (iwht4x4 y2in y2r)
               (dotimes (b 16)
                 (let ((q (the (simple-array (signed-byte 16) (16)) (svref acs b))))
-                  (dotimes (i 16)
-                    (setf (aref dq (aref +zigzag+ i)) (* (aref q i) (if (zerop i) dcq acq))))
+                  (dezigzag q dq dcq acq)
                   (setf (aref dq 0) (aref y2r b))            ; DC comes back from the WHT
                   (idct4x4 dq rec)
                   (let ((bx (+ ox (* 4 (mod b 4)))) (by (+ oy (* 4 (floor b 4)))))

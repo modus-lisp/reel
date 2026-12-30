@@ -31,11 +31,10 @@
 ;;; with a factor of four to spare.
 (deftype blk () '(simple-array (signed-byte 16) (16)))
 
-;; INLINE, and that is not cosmetic.  Each transform below allocates its own TMP and declares it
-;; DYNAMIC-EXTENT — but a DYNAMIC-EXTENT binding can only be stack-allocated when the compiler can
-;; SEE the allocation, and behind an out-of-line call it cannot.  So every one of the ~200000
-;; transform calls in a keyframe was heap-allocating a 16-element block: 16 MB of garbage per
-;; frame, for arrays that never outlive the call that makes them.
+;; THE TRANSFORMS ALLOCATE NOTHING.  Each has two passes, and its TMP is OUT itself: the second pass
+;; reads four cells and writes the same four, so it can work in place.  (A TMP of its own, made for
+;; each of the ~200000 transform calls in a keyframe, is 16 MB of garbage a frame wherever the
+;; compiler does not put it on the stack.)
 (declaim (inline mkblk))
 (defun mkblk (&optional (init 0)) (make-array 16 :element-type '(signed-byte 16) :initial-element init))
 
@@ -44,8 +43,8 @@
   "Forward VP8 4x4 DCT.  IN 16 residual samples (row-major), OUT 16 coefficients."
   (declare (type (simple-array (signed-byte 16) (16)) in out)
            (optimize (speed 3) (safety 0)))
-  (let ((tmp (mkblk)))
-    (declare (dynamic-extent tmp) (type (simple-array (signed-byte 16) (16)) tmp))
+  (let ((tmp out))
+    (declare (type (simple-array (signed-byte 16) (16)) tmp))
     (dotimes (i 4)                                     ; pass 1: rows
       (let* ((o (* i 4))
              (a1 (* 8 (+ (aref in (+ o 0)) (aref in (+ o 3)))))
@@ -73,8 +72,8 @@
 (defun idct4x4 (in out)
   (declare (type (simple-array (signed-byte 16) (16)) in out)
            (optimize (speed 3) (safety 0)))
-  (let ((tmp (mkblk)))
-    (declare (dynamic-extent tmp) (type (simple-array (signed-byte 16) (16)) tmp))
+  (let ((tmp out))
+    (declare (type (simple-array (signed-byte 16) (16)) tmp))
     (dotimes (i 4)                                     ; columns
       (let* ((i0 (aref in i)) (i4 (aref in (+ i 4))) (i8 (aref in (+ i 8))) (i12 (aref in (+ i 12)))
              (a1 (+ i0 i8)) (b1 (- i0 i8))
@@ -92,13 +91,65 @@
               (aref out (+ o 1)) (ash (+ b1 c1 4) -3) (aref out (+ o 2)) (ash (+ (- b1 c1) 4) -3))))
     out))
 
+;;; ---- a 4x4 block to and from its planes -----------------------------------
+(defun residual4x4 (src sw sh x y pred pstride at out)
+  "OUT gets SRC (SW x SH) at X,Y less PRED (rows PSTRIDE apart) from index AT.  Past the picture's
+right and bottom edges SRC repeats its last sample."
+  (declare (type (simple-array (unsigned-byte 8) (*)) src pred) (type fixnum sw sh x y pstride at)
+           (type (simple-array (signed-byte 16) (16)) out)
+           (optimize (speed 3) (safety 0)))
+  (if (and (<= (+ x 4) sw) (<= (+ y 4) sh))
+      (let ((s (+ (* y sw) x)) (p at) (o 0))
+        (declare (type fixnum s p o))
+        (dotimes (r 4)
+          (setf (aref out o) (- (aref src s) (aref pred p))
+                (aref out (+ o 1)) (- (aref src (+ s 1)) (aref pred (+ p 1)))
+                (aref out (+ o 2)) (- (aref src (+ s 2)) (aref pred (+ p 2)))
+                (aref out (+ o 3)) (- (aref src (+ s 3)) (aref pred (+ p 3))))
+          (incf s sw) (incf p pstride) (incf o 4)))
+      (dotimes (r 4)
+        (let ((row (* (min (1- sh) (+ y r)) sw)))
+          (declare (type fixnum row))
+          (dotimes (c 4)
+            (setf (aref out (+ (* 4 r) c))
+                  (- (aref src (+ row (the fixnum (min (1- sw) (+ x c)))))
+                     (aref pred (+ at (* r pstride) c))))))))
+  out)
+
+(defun reconstruct4x4 (dq rec pred pstride at cur to stride)
+  "Add the inverse DCT of DQ to PRED (rows PSTRIDE apart, from AT) and put it, clamped to a byte,
+into CUR (rows STRIDE apart, from TO).  REC is scratch.  A block with nothing but its DC is flat,
+and most are: for those the transform is one shift."
+  (declare (type (simple-array (signed-byte 16) (16)) dq rec)
+           (type (simple-array (unsigned-byte 8) (*)) pred cur)
+           (type fixnum pstride at to stride) (optimize (speed 3) (safety 0)))
+  (macrolet ((clamped (x) `(let ((v ,x))
+                             (declare (type fixnum v))
+                             (cond ((< v 0) 0) ((> v 255) 255) (t v)))))
+    (let ((p at) (o to))
+      (declare (type fixnum p o))
+      (if (loop for i of-type fixnum from 1 below 16 always (= 0 (aref dq i)))
+          (let ((d (ash (+ (aref dq 0) 4) -3)))
+            (declare (type fixnum d))
+            (dotimes (r 4)
+              (dotimes (c 4)
+                (setf (aref cur (+ o c)) (clamped (+ (aref pred (+ p c)) d))))
+              (incf p pstride) (incf o stride)))
+          (let ((k 0))
+            (declare (type fixnum k))
+            (idct4x4 dq rec)
+            (dotimes (r 4)
+              (dotimes (c 4)
+                (setf (aref cur (+ o c)) (clamped (+ (aref pred (+ p c)) (aref rec (+ k c))))))
+              (incf p pstride) (incf o stride) (incf k 4)))))))
+
 ;;; ---- forward / inverse Walsh-Hadamard (Y2) --------------------------------
 (defun fwht4x4 (in out)
   "Forward VP8 Walsh-Hadamard of the 16 luma DC values (vp8_short_walsh4x4_c)."
   (declare (type (simple-array (signed-byte 16) (16)) in out)
            (optimize (speed 3) (safety 0)))
-  (let ((tmp (mkblk)))
-    (declare (dynamic-extent tmp) (type (simple-array (signed-byte 16) (16)) tmp))
+  (let ((tmp out))
+    (declare (type (simple-array (signed-byte 16) (16)) tmp))
     (dotimes (i 4)
       (let* ((o (* i 4))
              (a1 (* 4 (+ (aref in (+ o 0)) (aref in (+ o 2)))))
@@ -123,8 +174,8 @@
 (defun iwht4x4 (in out)
   (declare (type (simple-array (signed-byte 16) (16)) in out)
            (optimize (speed 3) (safety 0)))
-  (let ((tmp (mkblk)))
-    (declare (dynamic-extent tmp) (type (simple-array (signed-byte 16) (16)) tmp))
+  (let ((tmp out))
+    (declare (type (simple-array (signed-byte 16) (16)) tmp))
     (dotimes (i 4)
       (let* ((a1 (+ (aref in (+ i 0)) (aref in (+ i 12)))) (b1 (+ (aref in (+ i 4)) (aref in (+ i 8))))
              (c1 (- (aref in (+ i 4)) (aref in (+ i 8)))) (d1 (- (aref in (+ i 0)) (aref in (+ i 12)))))

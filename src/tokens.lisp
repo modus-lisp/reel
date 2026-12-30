@@ -87,6 +87,15 @@ encoder must not emit tree node 0's bit either.  See tokenize.c: t->skip_eob_nod
         (unless (and skip-eob (= 0 node))
           (bwrite-bit bw (aref probs (+ base node)) (logand s 1)))))))
 
+(declaim (inline %token-of))
+(defun %token-of (mag)
+  "The token of a coefficient whose magnitude is MAG."
+  (declare (type (integer 0 2147483648) mag) (optimize (speed 3) (safety 0)))
+  (cond ((= mag 0) +tok-zero+) ((= mag 1) +tok-one+) ((= mag 2) +tok-two+)
+        ((= mag 3) +tok-three+) ((= mag 4) +tok-four+)
+        ((<= mag 6) +tok-cat1+) ((<= mag 10) +tok-cat2+) ((<= mag 18) +tok-cat3+)
+        ((<= mag 34) +tok-cat4+) ((<= mag 66) +tok-cat5+) (t +tok-cat6+)))
+
 (defun write-coef (bw probs block-type band ctx value &optional skip-eob)
   "Code one coefficient VALUE (already quantized, may be negative): its token, any category
 extra bits, then the sign.  Returns the token used."
@@ -94,10 +103,7 @@ extra bits, then the sign.  Returns the token used."
            (type (integer 0 3) block-type) (type (integer 0 7) band) (type (integer 0 2) ctx)
            (type (signed-byte 32) value) (optimize (speed 3) (safety 0)))
   (let* ((mag (abs value))
-         (token (cond ((= mag 0) +tok-zero+) ((= mag 1) +tok-one+) ((= mag 2) +tok-two+)
-                      ((= mag 3) +tok-three+) ((= mag 4) +tok-four+)
-                      ((<= mag 6) +tok-cat1+) ((<= mag 10) +tok-cat2+) ((<= mag 18) +tok-cat3+)
-                      ((<= mag 34) +tok-cat4+) ((<= mag 66) +tok-cat5+) (t +tok-cat6+))))
+         (token (%token-of mag)))
     (declare (type (integer 0 2147483647) mag))
     (write-token bw probs block-type band ctx token skip-eob)
     (when (>= token +tok-cat1+)                       ; extra bits, MSB first

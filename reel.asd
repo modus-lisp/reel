@@ -5,16 +5,10 @@
 ;;;; this encodes; cassette demuxes the containers this decodes out of; webp-pure is a still
 ;;;; image that happens to be one VP8 key frame.  None of them are dependencies of this.
 
-(asdf:defsystem :reel
-  :description "VP8 in pure Common Lisp: a key-frame and inter-frame encoder with motion
-estimation, and a complete decoder (RFC 6386) — boolean coder, transforms, intra and inter
-prediction, six-tap motion compensation, the loop filter, and reference-frame management.
-Verified bit-exact against ffmpeg/libvpx in both directions."
-  :version "0.1.0"
-  :author "ynniv"
-  :license "MIT"
-  ;; NOTHING.  The codec is arithmetic on octet vectors; a dependency here would be a dependency
-  ;; for every image, video and transport user above it.
+;;; The VP8 decoder alone: what a still WebP picture needs (webp-pure), a tenth of the whole.  Every
+;;; package of reel's is made here, so that there is one place for them.
+(asdf:defsystem :reel/vp8-decode
+  :description "reel's VP8 decoder (RFC 6386), without the encoder and the other codecs"
   :depends-on ()
   :serial t
   :components
@@ -22,15 +16,6 @@ Verified bit-exact against ffmpeg/libvpx in both directions."
     :serial t
     :components
     ((:file "packages")
-     ;; ---- the encoder, and the boolean coder both halves are built on
-     (:file "tables")       ; VP8's constant probability tables (RFC 6386 s13)
-     (:file "bool")         ; the boolean entropy coder: writer and reader
-     (:file "dct")          ; forward DCT/WHT and quantization
-     (:file "tokens")       ; coefficient token coding
-     (:file "frame")        ; the key-frame header and whole-frame encoders
-     (:file "encode")       ; the real encoder: prediction, reconstruction, DC+AC
-     (:file "inter")        ; inter frames: motion search, global vectors, rate control
-     (:file "parse")        ; a bitstream parser, kept as a debugging oracle
      ;; ---- the decoder, in its own package (see src/packages.lisp for why)
      (:module "decode"
       :serial t
@@ -47,7 +32,33 @@ Verified bit-exact against ffmpeg/libvpx in both directions."
        ;; mc-filter / loop-filter edges.  On Modus the linkage-cell late binding
        ;; makes the precompiled callers pick these up; #-modus they no-op.
        (:file "inter-neon")    ; six-tap motion-compensation on integer NEON lanes
-       (:file "loopfilter-neon"))) ; loop-filter edge kernels on integer NEON lanes
+       (:file "loopfilter-neon"))))))) ; loop-filter edge kernels on integer NEON lanes
+
+(asdf:defsystem :reel
+  :description "VP8 in pure Common Lisp: a key-frame and inter-frame encoder with motion
+estimation, and a complete decoder (RFC 6386) — boolean coder, transforms, intra and inter
+prediction, six-tap motion compensation, the loop filter, and reference-frame management.
+Verified bit-exact against ffmpeg/libvpx in both directions."
+  :version "0.1.0"
+  :author "ynniv"
+  :license "MIT"
+  ;; NOTHING but its own VP8 decoder.  The codec is arithmetic on octet vectors; a dependency
+  ;; here would be a dependency for every image, video and transport user above it.
+  :depends-on ("reel/vp8-decode")
+  :serial t
+  :components
+  ((:module "src"
+    :serial t
+    :components
+    (;; ---- the encoder (its packages are reel/vp8-decode's)
+     (:file "tables")       ; VP8's constant probability tables (RFC 6386 s13)
+     (:file "bool")         ; the boolean entropy coder: writer and reader
+     (:file "dct")          ; forward DCT/WHT and quantization
+     (:file "tokens")       ; coefficient token coding
+     (:file "frame")        ; the key-frame header and whole-frame encoders
+     (:file "encode")       ; the real encoder: prediction, reconstruction, DC+AC
+     (:file "inter")        ; inter frames: motion search, global vectors, rate control
+     (:file "parse")        ; a bitstream parser, kept as a debugging oracle
      ;; ---- H.264 / AVC, its own package again and for the same reason: a second codec
      (:module "h264"
       :serial t
